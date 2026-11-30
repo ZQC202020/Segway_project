@@ -1,0 +1,118 @@
+module SegwayMath (
+    input  logic signed [11:0] PID_cntrl,
+    input  logic        [7:0]  ss_tmr,
+    input  logic        [11:0] steer_pot,
+    input  logic               en_steer,
+    input  logic               pwr_up,
+    output logic signed [11:0] lft_spd,
+    output logic signed [11:0] rght_spd,
+    output logic               too_fast
+);
+
+    localparam logic signed [12:0] MIN_DUTY = 13'h0A8;
+    localparam logic signed [6:0]  LOW_TORQUE_BAND = 7'h2A;
+    localparam logic signed [3:0]  GAIN_MULT = 4'h4;
+
+    logic signed [20:0] soft_mult;
+    logic signed [11:0] PID_ss;
+
+    logic        [11:0] steer_pot_sat;
+    logic signed [12:0] steer_centered;
+    logic signed [14:0] steer_mult3;
+    logic signed [12:0] steer_scaled;
+    logic signed [12:0] PID_ss_ext;
+
+    logic signed [12:0] lft_torque;
+    logic signed [12:0] rght_torque;
+
+    logic signed [12:0] lft_torque_comp;
+    logic signed [12:0] rght_torque_comp;
+
+    logic signed [12:0] lft_shaped;
+    logic signed [12:0] rght_shaped;
+
+    always_comb begin
+
+        // soft start
+        soft_mult = $signed(PID_cntrl) * $signed({1'b0, ss_tmr});
+        PID_ss = soft_mult >>> 8;
+
+        // limit steer pot
+        if (steer_pot < 12'h200)
+            steer_pot_sat = 12'h200;
+        else if (steer_pot > 12'hE00)
+            steer_pot_sat = 12'hE00;
+        else
+            steer_pot_sat = steer_pot;
+
+        // steering value
+        steer_centered = $signed({1'b0, steer_pot_sat}) - $signed(13'h07FF);
+        steer_mult3 = $signed({{2{steer_centered[12]}}, steer_centered}) * 15'sd3;
+        steer_scaled = steer_mult3 >>> 4;
+
+        PID_ss_ext = {PID_ss[11], PID_ss};
+
+        if (en_steer) begin
+            lft_torque = PID_ss_ext + steer_scaled;
+            rght_torque = PID_ss_ext - steer_scaled;
+        end
+        else begin
+            lft_torque = PID_ss_ext;
+            rght_torque = PID_ss_ext;
+        end
+
+        // left shaping
+        if (lft_torque[12])
+            lft_torque_comp = lft_torque - MIN_DUTY;
+        else
+            lft_torque_comp = lft_torque + MIN_DUTY;
+
+        if ((lft_torque > -LOW_TORQUE_BAND) &&
+            (lft_torque < LOW_TORQUE_BAND))
+            lft_shaped = lft_torque * $signed(GAIN_MULT);
+        else
+            lft_shaped = lft_torque_comp;
+
+        // right shaping
+        if (rght_torque[12])
+            rght_torque_comp = rght_torque - MIN_DUTY;
+        else
+            rght_torque_comp = rght_torque + MIN_DUTY;
+
+        if ((rght_torque > -LOW_TORQUE_BAND) &&
+            (rght_torque < LOW_TORQUE_BAND))
+            rght_shaped = rght_torque * $signed(GAIN_MULT);
+        else
+            rght_shaped = rght_torque_comp;
+
+        // power off
+        if (!pwr_up) begin
+            lft_shaped = 13'sd0;
+            rght_shaped = 13'sd0;
+        end
+
+        // 13-bit to 12-bit saturation
+        if (!lft_shaped[12] && lft_shaped[11])
+            lft_spd = 12'sh7FF;
+        else if (lft_shaped[12] && !lft_shaped[11])
+            lft_spd = 12'sh800;
+        else
+            lft_spd = lft_shaped[11:0];
+
+        if (!rght_shaped[12] && rght_shaped[11])
+            rght_spd = 12'sh7FF;
+        else if (rght_shaped[12] && !rght_shaped[11])
+            rght_spd = 12'sh800;
+        else
+            rght_spd = rght_shaped[11:0];
+
+        // over speed
+        if ((lft_spd > $signed(12'd1536)) ||
+            (rght_spd > $signed(12'd1536)))
+            too_fast = 1'b1;
+        else
+            too_fast = 1'b0;
+
+    end
+
+endmodule
