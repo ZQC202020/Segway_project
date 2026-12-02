@@ -16,9 +16,13 @@ module piezo_drv #(
     state_t state;
     mode_t mode, requested_mode;
     logic [2:0] note_index;
-    logic [24:0] duration_cnt;
-    logic [21:0] period_cnt;
-    logic [27:0] repeat_cnt;
+    localparam integer DURATION_W = fast_sim ? 18 : 24;
+    localparam integer PERIOD_W   = fast_sim ? 8 : 14;
+    localparam integer REPEAT_W   = fast_sim ? 22 : 28;
+
+    logic [DURATION_W-1:0] duration_cnt;
+    logic [PERIOD_W-1:0] period_cnt;
+    logic [REPEAT_W-1:0] repeat_cnt;
     logic wave;
 
     localparam int unsigned SPEEDUP = fast_sim ? 64 : 1;
@@ -26,7 +30,7 @@ module piezo_drv #(
 
     logic [2:0] note_id;
     logic [24:0] duration_limit;
-    logic [21:0] half_period;
+    logic [PERIOD_W-1:0] half_period;
     logic start_tune, abort_tune, advance_note, last_note;
 
     always_comb begin
@@ -57,20 +61,20 @@ module piezo_drv #(
         duration_limit = duration_limit / SPEEDUP;
     end
 
-    always_comb begin : frequency_lookup
-        integer freq_hz;
-        integer divisor;
+    // Constant divisions: no signal-dependent divider in the tone lookup.
+    localparam integer HP_G6 = (50_000_000 + 1568 * SPEEDUP) / (2 * 1568 * SPEEDUP);
+    localparam integer HP_C7 = (50_000_000 + 2093 * SPEEDUP) / (2 * 2093 * SPEEDUP);
+    localparam integer HP_E7 = (50_000_000 + 2637 * SPEEDUP) / (2 * 2637 * SPEEDUP);
+    localparam integer HP_G7 = (50_000_000 + 3136 * SPEEDUP) / (2 * 3136 * SPEEDUP);
+
+    always_comb begin
         case (note_id)
-            3'd0: freq_hz = 1568; // G6
-            3'd1: freq_hz = 2093; // C7
-            3'd2: freq_hz = 2637; // E7
-            3'd3: freq_hz = 3136; // G7
-            3'd4: freq_hz = 2637; // E7
-            3'd5: freq_hz = 3136; // G7
-            default: freq_hz = 1568;
+            3'd0:       half_period = HP_G6;
+            3'd1:       half_period = HP_C7;
+            3'd2, 3'd4: half_period = HP_E7;
+            3'd3, 3'd5: half_period = HP_G7;
+            default:    half_period = HP_G6;
         endcase
-        divisor = 2 * freq_hz * SPEEDUP;
-        half_period = (50_000_000 + divisor / 2) / divisor;
     end
 
     assign last_note = (mode == M_FAST) ? (note_index == 3'd2) :
