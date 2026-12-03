@@ -1,4 +1,6 @@
 module SegwayMath (
+    input logic clk,
+    input logic rst_n,
     input  logic signed [11:0] PID_cntrl,
     input  logic        [7:0]  ss_tmr,
     input  logic        [11:0] steer_pot,
@@ -24,6 +26,8 @@ module SegwayMath (
 
     logic signed [12:0] lft_torque;
     logic signed [12:0] rght_torque;
+
+    logic signed [12:0] lft_torque_pipe, rght_torque_pipe;
 
     logic signed [12:0] lft_torque_comp;
     logic signed [12:0] rght_torque_comp;
@@ -61,27 +65,44 @@ module SegwayMath (
             rght_torque = PID_ss_ext;
         end
 
-        // left shaping
-        if (lft_torque[12])
-            lft_torque_comp = lft_torque - MIN_DUTY;
-        else
-            lft_torque_comp = lft_torque + MIN_DUTY;
+    end
 
-        if ((lft_torque > -LOW_TORQUE_BAND) &&
-            (lft_torque < LOW_TORQUE_BAND))
-            lft_shaped = lft_torque * $signed(GAIN_MULT);
+    // Pipeline Optimization: separate long combinational logic in calculation.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lft_torque_pipe  <= 13'sd0;
+            rght_torque_pipe <= 13'sd0;
+        end else if (!pwr_up) begin
+            lft_torque_pipe  <= 13'sd0;
+            rght_torque_pipe <= 13'sd0;
+        end else begin
+            lft_torque_pipe  <= lft_torque;
+            rght_torque_pipe <= rght_torque;
+        end
+    end
+
+    always_comb begin
+        // left shaping
+        if (lft_torque_pipe[12])
+            lft_torque_comp = lft_torque_pipe - MIN_DUTY;
+        else
+            lft_torque_comp = lft_torque_pipe + MIN_DUTY;
+
+        if ((lft_torque_pipe > -LOW_TORQUE_BAND) &&
+            (lft_torque_pipe < LOW_TORQUE_BAND))
+            lft_shaped = lft_torque_pipe * $signed(GAIN_MULT);
         else
             lft_shaped = lft_torque_comp;
 
         // right shaping
-        if (rght_torque[12])
-            rght_torque_comp = rght_torque - MIN_DUTY;
+        if (rght_torque_pipe[12])
+            rght_torque_comp = rght_torque_pipe - MIN_DUTY;
         else
-            rght_torque_comp = rght_torque + MIN_DUTY;
+            rght_torque_comp = rght_torque_pipe + MIN_DUTY;
 
-        if ((rght_torque > -LOW_TORQUE_BAND) &&
-            (rght_torque < LOW_TORQUE_BAND))
-            rght_shaped = rght_torque * $signed(GAIN_MULT);
+        if ((rght_torque_pipe > -LOW_TORQUE_BAND) &&
+            (rght_torque_pipe < LOW_TORQUE_BAND))
+            rght_shaped = rght_torque_pipe * $signed(GAIN_MULT);
         else
             rght_shaped = rght_torque_comp;
 

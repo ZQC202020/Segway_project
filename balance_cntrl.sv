@@ -16,7 +16,6 @@ module balance_cntrl #(parameter fast_sim = 1'b1) (
 wire signed [11:0] PID_cntrl;
 wire [7:0] ss_tmr;
 
-// Pipeline registers
 logic signed [11:0] PID_cntrl_pipe;
 logic [7:0] ss_tmr_pipe;
 logic [11:0] steer_pot_pipe;
@@ -39,7 +38,7 @@ PID #(.fast_sim(fast_sim)) iPID (
     .ss_tmr(ss_tmr)
 );
 
-// Pipeline optimization for SegwayMath.
+// Pipeline Optimization for SegwayMath inputs.
 always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         PID_cntrl_pipe <= 12'sd0;
@@ -60,6 +59,8 @@ always_ff @(posedge clk or negedge rst_n) begin
 end
 
 SegwayMath iSegwayMath (
+    .clk(clk),
+    .rst_n(rst_n),
     .PID_cntrl(PID_cntrl_pipe),
     .ss_tmr(ss_tmr_pipe),
     .steer_pot(steer_pot_pipe),
@@ -70,7 +71,7 @@ SegwayMath iSegwayMath (
     .too_fast(too_fast_math)
 );
 
-// Pipeline optimization for motor and piezo logic.
+// Pipeline Optimization for motor and too fast signal.
 always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         lft_spd_pipe  <= 12'sd0;
