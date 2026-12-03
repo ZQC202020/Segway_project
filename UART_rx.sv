@@ -1,3 +1,4 @@
+// Receives 9600-baud, 8N1 UART frames using a 50 MHz clock.
 module UART_rx (
     input  logic clk,
     input  logic rst_n,
@@ -6,165 +7,114 @@ module UART_rx (
     output logic [7:0] rx_data,
     output logic rdy
 );
-    // Localparam constants for baud-rate
-    localparam int BAUD_CNT  = 5208;
-    localparam int HALF_BAUD = 2604;
 
-    // Enum states
-    typedef enum logic [1:0] {
-        IDLE,
-        START,
-        RECEIVE
-    } state_t;
+    // One bit is eight 651-clock ticks. Half a bit is four ticks.
+    localparam logic [9:0] TICK_RELOAD = 10'd650;
+    localparam logic [2:0] HALF_PHASE = 3'd3;
 
-    state_t state;
-    state_t next_state;
+    typedef enum logic {IDLE, RECEIVE} state_t;
+    state_t state, nxt_state;
 
-    logic start;
-    logic receiving;
-    logic finished;
-    logic shift;
-    logic set_rdy;
-    logic [12:0] baud_cnt;
-    logic [3:0]  bit_cnt;
+    logic rx_meta, rx_sync;
     logic [8:0] rx_shft_reg;
-    logic RX_ff1;
-    logic RX_ff2;
+    logic [9:0] tick_cnt;
+    logic [2:0] phase_cnt;
+    logic [3:0] bit_cnt;
+    logic start, receiving, shift, set_rdy;
+    logic tick, sample_due;
 
-    always_ff @(posedge clk, negedge rst_n) begin
+    // RX is asynchronous. Two flops reduce metastability risk before use.
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            RX_ff1 <= 1'b1;
-            RX_ff2 <= 1'b1;
-        end
-        else begin
-            RX_ff1 <= RX;
-            RX_ff2 <= RX_ff1;
+            rx_meta <= 1'b1;
+            rx_sync <= 1'b1;
+        end else begin
+            rx_meta <= RX;
+            rx_sync <= rx_meta;
         end
     end
 
-    always_ff @(posedge clk, negedge rst_n) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             state <= IDLE;
         else
-            state <= next_state;
+            state <= nxt_state;
     end
 
-    always_comb begin
+    assign tick = (tick_cnt == 10'd0);
+    assign sample_due = tick && (phase_cnt == 3'd0);
 
-        next_state = state;
+    // Prime the timers in IDLE, including the edge that accepts a start.
+    // Four ticks reach the start-bit center; later samples use eight ticks.
+    always_ff @(posedge clk) begin
+        if (!receiving || tick)
+            tick_cnt <= TICK_RELOAD;
+        else
+            tick_cnt <= tick_cnt - 1'b1;
 
-        case (state)
-
-            IDLE: begin
-                if (!RX_ff2)
-                    next_state = START;
-            end
-
-            START: begin
-                next_state = RECEIVE;
-            end
-
-            RECEIVE: begin
-                if (finished)
-                    next_state = IDLE;
-            end
-
-            default: begin
-                next_state = IDLE;
-            end
-
-        endcase
+        if (!receiving)
+            phase_cnt <= HALF_PHASE;
+        else if (tick)
+            phase_cnt <= phase_cnt - 1'b1;  // 0 wraps back to 7.
     end
-
-    always_comb begin
-
-        start     = 1'b0;
-        receiving = 1'b0;
-
-        case (state)
-
-            START:
-                start = 1'b1;
-
-            RECEIVE:
-                receiving = 1'b1;
-
-            default: begin
-                start     = 1'b0;
-                receiving = 1'b0;
-            end
-
-        endcase
-    end
-
-
-    // Baud counter
-    always_ff @(posedge clk, negedge rst_n) begin
-
-        if (!rst_n) begin
-            baud_cnt <= 13'd0;
-        end
-
-        else if (start) begin
-            baud_cnt <= HALF_BAUD - 1;
-        end
-
-        else if (receiving) begin
-
-            if (baud_cnt == 0)
-                baud_cnt <= BAUD_CNT - 1;
-            else
-                baud_cnt <= baud_cnt - 1'b1;
-
-        end
-
-    end
-
-    assign shift = receiving && (baud_cnt == 0);
-
-    // Bit counter
-    always_ff @(posedge clk, negedge rst_n) begin
-
-        if (!rst_n)
-            bit_cnt <= 4'd0;
-
-        else if (start)
-            bit_cnt <= 4'd0;
-
-        else if (shift)
-            bit_cnt <= bit_cnt + 1'b1;
-
-    end
-
-    assign finished = shift && (bit_cnt == 4'd9);
 
     always_ff @(posedge clk or negedge rst_n) begin
-
         if (!rst_n)
-            rx_shft_reg <= 9'd0;
-
+            bit_cnt <= 4'd0;
+        else if (start)
+            bit_cnt <= 4'd0;
         else if (shift)
-            rx_shft_reg <= {RX_ff2, rx_shft_reg[8:1]};
+            bit_cnt <= bit_cnt + 1'b1;
+    end
 
+    // After ten samples, the start bit falls out and bits [7:0] hold the byte.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            rx_shft_reg <= 9'h1FF;
+        else if (shift)
+            rx_shft_reg <= {rx_sync, rx_shft_reg[8:1]};
     end
 
     assign rx_data = rx_shft_reg[7:0];
-    assign set_rdy = finished;
 
-    always_ff @(posedge clk, negedge rst_n) begin
-
+    // Keep rdy high until the consumer clears it or the next frame starts.
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             rdy <= 1'b0;
-
-        else if (start)
+        else if (start || clr_rdy)
             rdy <= 1'b0;
-
-        else if (clr_rdy)
-            rdy <= 1'b0;
-
         else if (set_rdy)
             rdy <= 1'b1;
+    end
 
+    always_comb begin
+        nxt_state = state;
+        start = 1'b0;
+        receiving = 1'b0;
+        shift = 1'b0;
+        set_rdy = 1'b0;
+
+        case (state)
+            IDLE: begin
+                if (!rx_sync) begin
+                    start = 1'b1;
+                    nxt_state = RECEIVE;
+                end
+            end
+
+            RECEIVE: begin
+                receiving = 1'b1;
+                if (sample_due) begin
+                    shift = 1'b1;
+                    if (bit_cnt == 4'd9) begin
+                        set_rdy = 1'b1;
+                        nxt_state = IDLE;
+                    end
+                end
+            end
+
+            default: nxt_state = IDLE;
+        endcase
     end
 
 endmodule

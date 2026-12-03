@@ -1,3 +1,4 @@
+// Determines rider presence and balance for steering control.
 module steer_en #(
     parameter bit fast_sim = 1'b0
 ) (
@@ -20,7 +21,7 @@ module steer_en #(
     logic [25:0] tmr;
     logic tmr_full, clr_tmr;
 
-    // Widen the sum before adding
+    // Preserve the carry when adding two 12-bit loads.
     assign sum = {1'b0, lft_ld} + {1'b0, rght_ld};
     assign abs_diff = (lft_ld >= rght_ld) ?
                       (lft_ld - rght_ld) : (rght_ld - lft_ld);
@@ -29,8 +30,9 @@ module steer_en #(
     assign sum_gt_min = (sum > (MIN_RIDER_WT + WT_HYSTERESIS));
     assign sum_lt_min = (sum < (MIN_RIDER_WT - WT_HYSTERESIS));
 
+    // Integer scaling gives floor(sum/4) and floor(15*sum/16).
     assign sum_1_4 = {2'b00, sum[12:2]};
-    //avoid overflow.
+    // Compute 15*sum as 16*sum - sum using 17 bits to avoid overflow.
     assign sum_times15 = {sum, 4'b0000} - {4'b0000, sum};
     assign sum_15_16 = sum_times15[16:4];
     assign diff_gt_1_4 = ({1'b0, abs_diff} > sum_1_4);
@@ -46,6 +48,7 @@ module steer_en #(
             tmr <= tmr + 26'd1;
     end
 
+    // fast_sim shortens the wait; hardware uses all 26 timer bits.
     assign tmr_full = fast_sim ? (&tmr[14:0]) : (&tmr);
 
     steer_en_SM iSM (
