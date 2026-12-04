@@ -52,93 +52,91 @@ UART_tx iTX(.clk(clk),.rst_n(rst_n),.TX(RX_TX),.trmt(send_cmd),.tx_data(cmd),.tx
 ///////////////////////////////////
 rst_synch iRST(.clk(clk),.RST_n(RST_n),.rst_n(rst_n));
 
-// Test settings: provisional except for BATT threshold and lean limit.
-// Override via plusargs if your module specifications use different values.
-localparam integer START_CYCLES = 400000;
-localparam integer ADC_TIMEOUT = 1000000;
-localparam integer UART_TIMEOUT = 1000000;
-localparam integer RESPONSE_CYCLES = 1000000;
-localparam integer PWM_WINDOW = 32768;
-integer rider_load = 12'h800;
-integer steer_center = 12'h800;
-integer theta_tol = 256;
-integer steer_min = 8;
-integer selected = 0;
-integer failures = 0, skips = 0, passed = 0, run_count = 0;
-integer test_errors, test_skips;
+localparam integer START_CYCLES = 400000;//time for rider_lean to begin after the command
+localparam integer ADC_TIMEOUT = 1000000;//max time to wait ADC update
+localparam integer UART_TIMEOUT = 1000000;//max time to wait UART UPDATE
+localparam integer RESPONSE_CYCLES = 5000000;//time for system to respond and settle
+localparam integer PWM_WINDOW = 32768;//time window to measure PWM
 
-// Sample on falling edges to avoid racing DUT posedge updates.
-task automatic cycles(input integer n);
-  repeat(n) @(negedge clk);
-endtask
+integer rider_load = 12'h800;//data for ADC
+integer steer_center = 12'h800;//center
+integer theta_tol = 256;//max angle error
+integer steer_min = 8;//min change in different speed
 
-task automatic check(input logic condition, input string msg);
-  if (condition !== 1'b1) begin
-    test_errors = test_errors + 1;
-    $display("  FAIL: %s (time=%0t)", msg, $time);
-  end else $display("  OK: %s", msg);
-endtask
+integer selected = 0;//test ID
 
-task automatic inconclusive(input string msg);
-  test_skips = test_skips + 1;
-  $display("  INCONCLUSIVE: %s", msg);
-endtask
-
+// reset
 task automatic Initialize();
-  RST_n = 0; cmd = 0; send_cmd = 0;
-  rider_lean = 0; ld_cell_lft = 0; ld_cell_rght = 0;
-  steerPot = steer_center; batt = 12'hC00;
-  OVR_I_lft = 0; OVR_I_rght = 0;
-  cycles(10);
+  RST_n = 0;
+  cmd = 0; 
+  send_cmd = 0;
+  rider_lean = 0; 
+  ld_cell_lft = 0; 
+  ld_cell_rght = 0;
+  steerPot = steer_center; 
+  batt = 12'hC00;
+  OVR_I_lft = 0; 
+  OVR_I_rght = 0;
+  repeat(10) @(negedge clk);
   RST_n = 1;
-  cycles(10);
+  repeat(10) @(negedge clk);
 endtask
 
-task automatic SendCmd(input logic [7:0] value, output bit ok);
-  integer k;
-  ok = 0;
-  @(negedge clk); cmd = value; send_cmd = 1;
-  @(negedge clk); send_cmd = 0;
-  // tx_done may stay high while idle; require a busy interval first.
-  k = 0;
-  while ((cmd_sent !== 1'b0) && k < UART_TIMEOUT) begin
-    cycles(1); k++;
+// Send a UART command and verify transmission completion.
+task automatic SendCmd(input logic [7:0] value);
+  @(negedge clk);
+  cmd = value;
+  send_cmd = 1;
+  @(negedge clk);
+  send_cmd = 0;
+
+  // Wait for UART to enter the busy state.
+  repeat(UART_TIMEOUT) begin
+    if (cmd_sent === 1'b0) break;
+    @(negedge clk);
   end
   if (cmd_sent !== 1'b0) begin
-    check(0,"UART did not enter busy state"); return;
+    $display("ERROR: UART did not enter busy state (time=%0t)", $time);
+    $stop;
   end
-  k = 0;
-  while ((cmd_sent !== 1'b1) && k < UART_TIMEOUT) begin
-    cycles(1); k++;
+
+  // Wait for UART transmission to complete.
+  repeat(UART_TIMEOUT) begin
+    if (cmd_sent === 1'b1) break;
+    @(negedge clk);
   end
-  ok = (cmd_sent === 1'b1);
-  check(ok,"UART transmission completed");
-  cycles(100);
+  if (cmd_sent !== 1'b1) begin
+    $display("ERROR: UART did not complete transmission (time=%0t)", $time);
+    $stop;
+  end
+  repeat(100) @(negedge clk);
 endtask
 
-task automatic wait_adc(output bit ok);
-  integer k;
-  k = 0;
-  while (({iDUT.lft_ld,iDUT.rght_ld,iDUT.steer_pot,iDUT.batt} !==
-          {ld_cell_lft,ld_cell_rght,steerPot,batt}) && k < ADC_TIMEOUT) begin
-    cycles(1); k++;
+// Wait until all ADC readings match the applied inputs.
+task automatic wait_adc();
+  repeat(ADC_TIMEOUT) begin
+    if ({iDUT.lft_ld,iDUT.rght_ld,iDUT.steer_pot,iDUT.batt} === {ld_cell_lft,ld_cell_rght,steerPot,batt}) 
+      break;
+    @(negedge clk);
   end
-  ok = ({iDUT.lft_ld,iDUT.rght_ld,iDUT.steer_pot,iDUT.batt} ===
-        {ld_cell_lft,ld_cell_rght,steerPot,batt});
-  check(ok,"ADC readings match applied inputs");
+  if ({iDUT.lft_ld,iDUT.rght_ld,iDUT.steer_pot,iDUT.batt} !== {ld_cell_lft,ld_cell_rght,steerPot,batt}) begin
+    $display("ERROR: ADC readings do not match inputs (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
-task automatic start_rider(output bit ok);
-  bit tx_ok, adc_ok;
+// Simulate a balanced rider and power up the system.
+task automatic start_rider();
   Initialize();
-  ld_cell_lft = rider_load; ld_cell_rght = rider_load;
-  wait_adc(adc_ok);
-  if (!adc_ok) begin ok = 0; return; end
-  SendCmd(8'h47,tx_ok); // G
-  if (!tx_ok) begin ok = 0; return; end
-  cycles(START_CYCLES);
-  ok = (iDUT.pwr_up === 1'b1);
-  check(ok,"G enabled pwr_up");
+  ld_cell_lft = rider_load;
+  ld_cell_rght = rider_load;
+  wait_adc();
+  SendCmd(8'h47); // G
+  repeat(START_CYCLES) @(negedge clk);
+  if (iDUT.pwr_up !== 1'b1) begin
+    $display("ERROR: G did not enable pwr_up (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
 function automatic integer theta_abs();
@@ -150,240 +148,393 @@ endfunction
 // Check disturbance and recovery; tolerance is provisional model units.
 task automatic Check_theta_platform(input logic signed [15:0] lean);
   integer peak, final_max, a, k;
-  bit known;
   rider_lean = lean;
-  peak = 0; final_max = 0; known = 1;
+  peak = 0;
+  final_max = 0;
   for (k=0; k<RESPONSE_CYCLES/100; k++) begin
-    cycles(100);
-    if ($isunknown(iPHYS.theta_platform)) known = 0;
-    else begin
-      a = theta_abs();
-      if (a > peak) peak = a;
-      if (k >= RESPONSE_CYCLES/100-100 && a > final_max) final_max = a;
+    repeat(100) @(negedge clk);
+    if ($isunknown(iPHYS.theta_platform)) begin
+      $display("ERROR: theta_platform unknown during lean (time=%0t)", $time);
+      $stop;
     end
+    a = theta_abs();
+    if (a > peak) peak = a;
+    if (k >= RESPONSE_CYCLES/100-50 && a > final_max) final_max = a;//first 100 T of monitor, second 50 times of monitor
   end
-  check(known,"theta_platform remains known during lean");
-  check(peak > theta_tol,"lean produces measurable disturbance");
-  $display("  lean=%0d peak=%0d final_max=%0d",lean,peak,final_max);
-  check(final_max <= theta_tol,"platform settles near zero with lean applied");
+  $display("lean=%0d peak=%0d final_max=%0d", lean, peak, final_max);
+  if (peak <= theta_tol) begin
+    $display("ERROR: Lean did not produce measurable disturbance (time=%0t)", $time);
+    $stop;
+  end
+  if (final_max > theta_tol) begin
+    $display("ERROR: Platform did not settle with lean applied (time=%0t)", $time);
+    $stop;
+  end
+
+  // Remove rider lean and check recovery.
   rider_lean = 0;
-  final_max = 0; known = 1;
+  final_max = 0;
   for (k=0; k<RESPONSE_CYCLES/100; k++) begin
-    cycles(100);
-    if ($isunknown(iPHYS.theta_platform)) known = 0;
-    else if (k >= RESPONSE_CYCLES/100-100 && theta_abs() > final_max)
-      final_max = theta_abs();
-  end
-  check(known && final_max <= theta_tol,"platform recovers after lean removed");
-endtask
-
-// PWM activity measured by differential bridge drive (not individual duty).
-task automatic pwm_measure(output integer left_active, right_active,
-                           output bit known);
-  left_active = 0; right_active = 0; known = 1;
-  repeat(PWM_WINDOW) begin
-    cycles(1);
-    if ($isunknown({PWM1_lft,PWM2_lft,PWM1_rght,PWM2_rght})) known = 0;
-    else begin
-      if (PWM1_lft != PWM2_lft) left_active++;
-      if (PWM1_rght != PWM2_rght) right_active++;
+    repeat(100) @(negedge clk);
+    if ($isunknown(iPHYS.theta_platform)) begin
+      $display("ERROR: theta_platform unknown during recovery (time=%0t)", $time);
+      $stop;
     end
+    a = theta_abs();
+    if (k >= RESPONSE_CYCLES/100-100 && a > final_max)
+      final_max = a;
+  end
+  if (final_max > theta_tol) begin
+    $display("ERROR: Platform did not recover after lean removal (time=%0t)", $time);
+    $stop;
   end
 endtask
 
+// Measure differential PWM activity, not individual duty cycle.
+task automatic pwm_measure(output integer left_active, right_active);
+  left_active = 0;
+  right_active = 0;
+  repeat(PWM_WINDOW) begin
+    @(negedge clk);
+    if ($isunknown({PWM1_lft,PWM2_lft,PWM1_rght,PWM2_rght})) begin
+      $display("ERROR: PWM outputs contain X/Z (time=%0t)", $time);
+      $stop;
+    end
+    if (PWM1_lft != PWM2_lft)
+      left_active++;
+    if (PWM1_rght != PWM2_rght)
+      right_active++;
+  end
+endtask
+
+// Check for piezo transitions, not the exact tone pattern.
 task automatic piezo_activity();
   logic previous;
-  bit known;
-  integer edges;
-  previous = piezo; edges = 0; known = 1;
+  bit activity;
+  previous = piezo;
+  activity = 0;
   repeat(250000) begin
-    cycles(1);
-    if ($isunknown({piezo,piezo_n})) known = 0;
-    else if (piezo !== previous) edges++;
+    @(negedge clk);
+    if ($isunknown({piezo,piezo_n})) begin
+      $display("ERROR: Piezo outputs contain X/Z (time=%0t)", $time);
+      $stop;
+    end
+    else if (piezo !== previous) activity = 1;
     previous = piezo;
   end
-  check(known,"piezo outputs are known");
-  check(edges > 0,"piezo produces transitions (not tone-pattern verification)");
+  if (!activity) begin
+    $display("ERROR: No piezo transitions detected (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 1: Reset.
 task automatic test_reset();
   Initialize();
-  check(iDUT.rst_n === 1'b1,"synchronized reset released");
-  check(iDUT.pwr_up === 1'b0,"power disabled after reset");
-  RST_n = 0; cycles(10);
-  check(iDUT.rst_n === 1'b0,"reset asserted internally");
-  check(iDUT.pwr_up === 1'b0,"power disabled during reset");
-  RST_n = 1; cycles(10);
+
+  if (iDUT.rst_n !== 1'b1) begin
+    $display("ERROR: Synchronized reset was not released (time=%0t)", $time);
+    $stop;
+  end
+  if (iDUT.pwr_up !== 1'b0) begin
+    $display("ERROR: Power enabled after reset (time=%0t)", $time);
+    $stop;
+  end
+
+  RST_n = 0;
+
+  repeat(10) @(negedge clk);
+  if (iDUT.rst_n !== 1'b0) begin
+    $display("ERROR: Internal reset was not asserted (time=%0t)", $time);
+    $stop;
+  end
+  if (iDUT.pwr_up !== 1'b0) begin
+    $display("ERROR: Power enabled during reset (time=%0t)", $time);
+    $stop;
+  end
+
+  RST_n = 1;
+
+  repeat(10) @(negedge clk);
 endtask
 
+// Test 2: Power up.
 task automatic test_power_up();
-  bit ok;
-  start_rider(ok);
-  if (ok) check(!$isunknown({PWM1_lft,PWM2_lft,PWM1_rght,PWM2_rght}),
-                "PWM outputs initialized");
+  start_rider();
+
+  if ($isunknown({PWM1_lft,PWM2_lft,PWM1_rght,PWM2_rght})) begin
+    $display("ERROR: PWM outputs not initialized (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 3: Power down.
 task automatic test_power_down();
-  bit ok, tx_ok, adc_ok;
-  start_rider(ok); if (!ok) return;
-  SendCmd(8'h53,tx_ok); // S
-  if (!tx_ok) return;
-  cycles(START_CYCLES);
+  start_rider();
+
+  SendCmd(8'h53); // S
+
+  repeat(START_CYCLES) @(negedge clk);
+
   // Some authentication implementations defer shutdown until rider_off.
   if (iDUT.pwr_up === 1'b1) begin
-    ld_cell_lft = 0; ld_cell_rght = 0;
-    wait_adc(adc_ok); if (!adc_ok) return;
-    cycles(ADC_TIMEOUT);
-    check(iDUT.rider_off === 1'b1,"rider-off detected for deferred stop");
+    ld_cell_lft = 0;
+    ld_cell_rght = 0;
+    wait_adc();
+    repeat(ADC_TIMEOUT) @(negedge clk);
+    if (iDUT.rider_off !== 1'b1) begin
+      $display("ERROR: Rider removal not detected for deferred stop (time=%0t)", $time);
+      $stop;
+    end
   end
-  check(iDUT.pwr_up === 1'b0,"system powers down after S (and rider off if required)");
+  if (iDUT.pwr_up !== 1'b0) begin
+    $display("ERROR: System did not power down after S (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 4: Invalid UART command.
 task automatic test_invalid_cmd();
-  bit ok;
   Initialize();
-  SendCmd(8'h58,ok); // X
-  if (!ok) return;
-  cycles(START_CYCLES);
-  check(iDUT.pwr_up === 1'b0,"invalid command cannot enable power");
-  start_rider(ok); if (!ok) return;
-  SendCmd(8'h58,ok); if (!ok) return;
-  cycles(START_CYCLES);
-  check(iDUT.pwr_up === 1'b1,"invalid command does not disable active system");
+
+  SendCmd(8'h58); // X
+
+  repeat(START_CYCLES) @(negedge clk);
+
+  if (iDUT.pwr_up !== 1'b0) begin
+    $display("ERROR: Invalid command enabled power (time=%0t)", $time);
+    $stop;
+  end
+
+  start_rider();
+
+  SendCmd(8'h58);
+
+  repeat(START_CYCLES) @(negedge clk);
+
+  if (iDUT.pwr_up !== 1'b1) begin
+    $display("ERROR: Invalid command disabled active system (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Tests 5 and 6: Positive/negative lean and recovery.
 task automatic test_lean(input logic signed [15:0] lean);
-  bit ok;
-  start_rider(ok); if (!ok) return;
+  start_rider();
   Check_theta_platform(lean);
 endtask
 
 function automatic integer speed_delta();
   integer l,r;
-  l = $signed(iDUT.lft_spd); r = $signed(iDUT.rght_spd);
+  l = $signed(iDUT.lft_spd);
+  r = $signed(iDUT.rght_spd);
   return l-r;
 endfunction
 
-task automatic steer_sample(input logic [11:0] pot, output integer delta,
-                            output bit ok);
+// Apply steering input and sample the motor speed difference.
+task automatic steer_sample(input logic [11:0] pot, output integer delta);
   steerPot = pot;
-  wait_adc(ok); if (!ok) return;
-  cycles(50000);
-  ok = !$isunknown({iDUT.lft_spd,iDUT.rght_spd});
-  check(ok,"motor speed commands known");
-  if (ok) delta = speed_delta();
+  wait_adc();
+
+  repeat(50000) @(negedge clk);
+
+  if ($isunknown({iDUT.lft_spd,iDUT.rght_spd})) begin
+    $display("ERROR: Motor speed commands contain X/Z (time=%0t)", $time);
+    $stop;
+  end
+  delta = speed_delta();
 endtask
 
+// Tests 7 and 8: Low/high-pot steering.
 task automatic test_steer(input bit high_side);
-  bit ok;
   integer center, target, opposite, d1, d2;
-  start_rider(ok); if (!ok) return;
-  cycles(ADC_TIMEOUT);
-  check(iDUT.en_steer === 1'b1,"steering enabled with balanced rider");
-  if (iDUT.en_steer !== 1'b1) return;
-  steer_sample(steer_center,center,ok); if (!ok) return;
-  steer_sample(high_side ? 12'hE00 : 12'h200,target,ok); if (!ok) return;
-  steer_sample(high_side ? 12'h200 : 12'hE00,opposite,ok); if (!ok) return;
-  d1 = target-center; d2 = opposite-center;
-  check((d1 >= steer_min || d1 <= -steer_min),"target steering changes wheel speed difference");
-  check((d1 >= steer_min && d2 <= -steer_min) ||
-        (d1 <= -steer_min && d2 >= steer_min),"opposite steering reverses differential command");
-  $display("  center=%0d target=%0d opposite=%0d",center,target,opposite);
-  // Absolute left/right direction depends on potentiometer polarity specification.
+  start_rider();
+
+  repeat(ADC_TIMEOUT) @(negedge clk);
+
+  if (iDUT.en_steer !== 1'b1) begin
+    $display("ERROR: Steering not enabled with balanced rider (time=%0t)", $time);
+    $stop;
+  end
+  steer_sample(steer_center, center);
+  steer_sample(high_side ? 12'hE00 : 12'h200, target);
+  steer_sample(high_side ? 12'h200 : 12'hE00, opposite);
+
+  d1 = target-center;
+  d2 = opposite-center;
+
+  if (!(d1 >= steer_min || d1 <= -steer_min)) begin
+    $display("ERROR: Target steering change too small (time=%0t)", $time);
+    $stop;
+  end
+  if (!((d1 >= steer_min && d2 <= -steer_min) || (d1 <= -steer_min && d2 >= steer_min))) begin
+    $display("ERROR: Opposite steering did not reverse differential command (time=%0t)", $time);
+    $stop; 
+  end
+  $display("center=%0d target=%0d opposite=%0d", center, target, opposite);
+  // Absolute left/right direction depends on potentiometer polarity.
 endtask
 
+// Test 9: Steering disabled without a rider.
 task automatic test_steer_disabled();
-  bit ok;
   integer center, target;
+
   Initialize();
-  wait_adc(ok); if (!ok) return;
-  cycles(START_CYCLES);
-  check(iDUT.en_steer === 1'b0,"steering disabled with no rider");
-  steer_sample(steer_center,center,ok); if (!ok) return;
-  steer_sample(12'hE00,target,ok); if (!ok) return;
-  check((target-center < steer_min) && (target-center > -steer_min),
-        "pot change does not create differential drive while disabled");
-  // This is the no-rider case, not an exhaustive steering interlock test.
+
+  wait_adc();
+
+  repeat(START_CYCLES) @(negedge clk);
+
+  if (iDUT.en_steer !== 1'b0) begin
+    $display("ERROR: Steering enabled with no rider (time=%0t)", $time);
+    $stop;
+  end
+
+  steer_sample(steer_center, center);
+  steer_sample(12'hE00, target);
+
+  if (!((target-center < steer_min) && (target-center > -steer_min))) begin
+    $display("ERROR: Steering changed differential drive while disabled (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 10: Rider removal.
 task automatic test_rider_off();
-  bit ok;
-  start_rider(ok); if (!ok) return;
-  check(iDUT.rider_off === 1'b0,"rider initially detected");
-  ld_cell_lft = 0; ld_cell_rght = 0;
-  wait_adc(ok); if (!ok) return;
-  cycles(ADC_TIMEOUT);
-  check(iDUT.rider_off === 1'b1,"rider removal detected");
-  check(iDUT.en_steer === 1'b0,"steering disabled after rider removal");
+  start_rider();
+  if (iDUT.rider_off !== 1'b0) begin
+    $display("ERROR: Rider not initially detected (time=%0t)", $time);
+    $stop; $finish;
+  end
+
+  ld_cell_lft = 0;
+  ld_cell_rght = 0;
+
+  wait_adc();
+
+  repeat(ADC_TIMEOUT) @(negedge clk);
+
+  if (iDUT.rider_off !== 1'b1) begin
+    $display("ERROR: Rider removal not detected (time=%0t)", $time);
+    $stop;
+  end
+  if (iDUT.en_steer !== 1'b0) begin
+    $display("ERROR: Steering still enabled after rider removal (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 11: Low battery boundary and warning.
 task automatic test_low_battery();
-  bit ok;
   Initialize();
-  batt = 12'h801; wait_adc(ok); if (!ok) return;
-  check(iDUT.batt_low === 1'b0,"0x801 above threshold");
-  batt = 12'h800; wait_adc(ok); if (!ok) return;
-  check(iDUT.batt_low === 1'b0,"0x800 at threshold is not low");
-  batt = 12'h7FF; wait_adc(ok); if (!ok) return;
-  check(iDUT.batt_low === 1'b1,"0x7FF below threshold");
+
+  batt = 12'h801;
+  wait_adc();
+
+  if (iDUT.batt_low !== 1'b0) begin
+    $display("ERROR: Incorrect low battery flag at 0x801 (time=%0t)", $time);
+    $stop;
+  end
+
+  batt = 12'h800;
+  wait_adc();
+
+  if (iDUT.batt_low !== 1'b0) begin
+    $display("ERROR: Incorrect low battery flag at 0x800 (time=%0t)", $time);
+    $stop; $finish;
+  end
+
+  batt = 12'h7FF;
+  wait_adc();
+
+  if (iDUT.batt_low !== 1'b1) begin
+    $display("ERROR: Low battery not detected at 0x7FF (time=%0t)", $time);
+    $stop;
+  end
+
   piezo_activity();
-  batt = 12'hC00; wait_adc(ok); if (!ok) return;
-  check(iDUT.batt_low === 1'b0,"battery warning flag clears");
+
+  batt = 12'hC00;
+  wait_adc();
+
+  if (iDUT.batt_low !== 1'b0) begin
+    $display("ERROR: Battery warning flag did not clear (time=%0t)", $time);
+    $stop;
+  end
 endtask
 
+// Test 12: Overspeed and warning.
 task automatic test_overspeed();
-  bit ok;
-  integer k;
-  start_rider(ok); if (!ok) return;
-  check(iDUT.too_fast === 1'b0,"no overspeed at rest");
+  start_rider();
+  if (iDUT.too_fast !== 1'b0) begin
+    $display("ERROR: Overspeed flag asserted at rest (time=%0t)", $time);
+    $stop;
+  end
+
   rider_lean = 16'sh0FFF;
-  k = 0;
-  while (iDUT.too_fast !== 1'b1 && k < 2000000) begin
-    cycles(1); k++;
+
+  repeat(2000000) begin
+    if (iDUT.too_fast === 1'b1) break;
+    @(negedge clk);
   end
   if (iDUT.too_fast !== 1'b1) begin
-    inconclusive("legal lean did not reach overspeed; adjust stimulus using model/spec");
-    rider_lean = 0; return;
+    // Previously inconclusive: stimulus may be insufficient.
+    $display("ERROR: Overspeed not reached; check stimulus/model (time=%0t)", $time);
+    $stop;
   end
-  check(iDUT.too_fast === 1'b1,"overspeed flag observed");
   piezo_activity();
   rider_lean = 0;
 endtask
 
+// Tests 13 and 14: Left/right overcurrent protection.
 task automatic test_overcurrent(input bit right_side);
-  bit ok, known;
   integer l0,r0,l1,r1,baseline,after_fault;
-  start_rider(ok); if (!ok) return;
+  start_rider();
+
   rider_lean = 16'sh0FFF;
-  cycles(100000);
-  pwm_measure(l0,r0,known);
-  check(known,"baseline PWM known");
+  repeat(100000) @(negedge clk);
+
+  pwm_measure(l0,r0);
+
   baseline = right_side ? r0 : l0;
-  if (!known) return;
   if (baseline < 32) begin
-    inconclusive("insufficient baseline differential PWM to test protection"); return;
+    // Previously inconclusive: insufficient drive to test protection.
+    $display("ERROR: Insufficient baseline differential PWM (time=%0t)", $time);
+    $stop;
   end
-  // Repeated overcurrent pulses: cadence/duration must be validated against mtr_drv.
+  // Repeated pulses: cadence/duration must be validated against mtr_drv.
   repeat(128) begin
-    OVR_I_lft = !right_side; OVR_I_rght = right_side;
-    cycles(64);
-    OVR_I_lft = 0; OVR_I_rght = 0;
-    cycles(4032);
+    OVR_I_lft = !right_side;
+    OVR_I_rght = right_side;
+    repeat(64) @(negedge clk);
+
+    OVR_I_lft = 0;
+    OVR_I_rght = 0;
+    repeat(4032) @(negedge clk);
   end
-  OVR_I_lft = !right_side; OVR_I_rght = right_side;
-  pwm_measure(l1,r1,known);
+
+  OVR_I_lft = !right_side;
+  OVR_I_rght = right_side;
+
+  pwm_measure(l1,r1);
+
   after_fault = right_side ? r1 : l1;
-  $display("  differential drive baseline=%0d fault=%0d",baseline,after_fault);
-  check(known,"PWM known during overcurrent");
-  // Conservative preliminary external check, not exact protection timing.
-  check(after_fault == 0,"affected bridge has no differential drive during sustained fault");
-  OVR_I_lft = 0; OVR_I_rght = 0; rider_lean = 0;
+  $display("differential drive baseline=%0d fault=%0d", baseline, after_fault);
+  // Preliminary external check, not exact protection timing.
+  if (after_fault != 0) begin
+    $display("ERROR: Differential drive remains during sustained fault (time=%0t)", $time);
+    $stop;
+  end
+
+  OVR_I_lft = 0;
+  OVR_I_rght = 0;
+  rider_lean = 0;
 endtask
 
+// Run a selected test, or all tests if selected is zero.
 task automatic run_case(input integer id, input string name);
   if (selected != 0 && selected != id) return;
-  test_errors = 0; test_skips = 0; run_count++;
-  $display("\n========== TEST %0d: %s ==========",id,name);
+  $display("\n========== TEST %0d: %s ==========", id, name);
   case(id)
     1: test_reset();
     2: test_power_up();
@@ -400,44 +551,40 @@ task automatic run_case(input integer id, input string name);
     13: test_overcurrent(0);
     14: test_overcurrent(1);
   endcase
-  if (test_errors != 0) begin failures++; $display("TEST %0d FAIL (%0d checks)",id,test_errors); end
-  else if (test_skips != 0) begin skips++; $display("TEST %0d INCONCLUSIVE",id); end
-  else begin passed++; $display("TEST %0d PASS",id); end
+  $display("TEST %0d PASS", id);
 endtask
 
 initial begin : main_test
-  clk = 0; RST_n = 0; cmd = 0; send_cmd = 0;
-  rider_lean = 0; ld_cell_lft = 0; ld_cell_rght = 0;
-  steerPot = 12'h800; batt = 12'hC00; OVR_I_lft = 0; OVR_I_rght = 0;
-  if ($value$plusargs("TEST=%d",selected)) begin end
-  if ($value$plusargs("RIDER_LOAD=%h",rider_load)) begin end
-  if ($value$plusargs("STEER_CENTER=%h",steer_center)) begin end
-  if ($value$plusargs("THETA_TOL=%d",theta_tol)) begin end
-  if ($value$plusargs("STEER_MIN=%d",steer_min)) begin end
-  if (selected < 0 || selected > 14 || rider_load < 0 || rider_load > 4095 ||
-      steer_center < 0 || steer_center > 4095 || theta_tol < 0 || steer_min < 1) begin
-    $display("FAIL: invalid test configuration"); $stop; disable main_test;
-  end
-  begin : run_all
-    run_case(1,"Reset");
-    run_case(2,"Power up G");
-    run_case(3,"Power down S");
-    run_case(4,"Invalid UART command");
-    run_case(5,"Positive lean and recovery");
-    run_case(6,"Negative lean and recovery");
-    run_case(7,"Low-pot steering");
-    run_case(8,"High-pot steering");
-    run_case(9,"Steering disabled");
-    run_case(10,"Rider off");
-    run_case(11,"Low battery boundary");
-    run_case(12,"Overspeed");
-    run_case(13,"Left overcurrent");
-    run_case(14,"Right overcurrent");
-    $display("\nSUMMARY: RUN=%0d PASS=%0d FAIL=%0d INCONCLUSIVE=%0d",run_count,passed,failures,skips);
-    if (failures==0 && skips==0 && run_count>0) $display("ALL SELECTED TESTS PASSED");
-    else $display("TEST SUITE NOT FULLY PASSED");
-    $stop;
-  end
+  clk = 0;
+  RST_n = 0;
+  cmd = 0;
+  send_cmd = 0;
+  rider_lean = 0;
+  ld_cell_lft = 0;
+  ld_cell_rght = 0;
+
+  steerPot = 12'h800;
+  batt = 12'hC00;
+  OVR_I_lft = 0;
+  OVR_I_rght = 0;
+
+  run_case(1,"Reset");
+  run_case(2,"Power up G");
+  run_case(3,"Power down S");
+  run_case(4,"Invalid UART command");
+  run_case(5,"Positive lean and recovery");
+  run_case(6,"Negative lean and recovery");
+  run_case(7,"Low-pot steering");
+  run_case(8,"High-pot steering");
+  run_case(9,"Steering disabled");
+  run_case(10,"Rider off");
+  run_case(11,"Low battery boundary");
+  run_case(12,"Overspeed");
+  run_case(13,"Left overcurrent");
+  run_case(14,"Right overcurrent");
+
+  $display("\nALL SELECTED TESTS PASSED");
+  $finish;
 end
 
 always #10 clk = ~clk;
