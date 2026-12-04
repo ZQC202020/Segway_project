@@ -11,7 +11,6 @@ module inertial_integrator (
     localparam logic signed [15:0] AZ_OFFSET = 16'h00A0;
 
     // Compensated sensor values
-    logic signed [16:0] ptch_rt_comp;
     logic signed [16:0] AZ_comp;
 
     // Accelerometer pitch calculation
@@ -19,15 +18,14 @@ module inertial_integrator (
     logic signed [15:0] ptch_acc;
 
     // Sensor fusion correction
-    logic signed [11:0] fusion_ptch_offset;
+    logic signed [11:0] fusion_offset_comp;
 
-    logic signed [17:0] integration_delta;
+    logic signed [16:0] integration_delta;
 
     // 27-bit pitch accumulator
     logic signed [26:0] ptch_int;
 
     // Offset compensation
-    assign ptch_rt_comp = $signed(ptch_rt) - $signed(PTCH_RT_OFFSET);
 
     assign AZ_comp = $signed(AZ) - $signed(AZ_OFFSET);
 
@@ -37,8 +35,9 @@ module inertial_integrator (
     assign ptch_acc = {{3{ptch_acc_product[25]}},ptch_acc_product[25:13]};
 
     // Select direction of fusion
-    assign fusion_ptch_offset = (ptch_acc > ptch) ? 12'sd1024 : -12'sd1024;
-    assign integration_delta = fusion_ptch_offset - ptch_rt_comp;
+    assign fusion_offset_comp = (ptch_acc > ptch) ? (12'sd1024 + $signed(PTCH_RT_OFFSET[11:0])) 
+                                                  : (-12'sd1024 + $signed(PTCH_RT_OFFSET[11:0]));
+    assign integration_delta = fusion_offset_comp - ptch_rt;
 
     // Integrator
     always_ff @(posedge clk or negedge rst_n) begin
