@@ -38,7 +38,7 @@ PID #(.fast_sim(fast_sim)) iPID (
     .ss_tmr(ss_tmr)
 );
 
-// Pipeline stage 1: sample aligned inputs to SegwayMath.
+// Pipeline Optimization for SegwayMath inputs.
 always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         PID_cntrl_pipe <= 12'sd0;
@@ -71,7 +71,7 @@ SegwayMath iSegwayMath (
     .too_fast(too_fast_math)
 );
 
-// Pipeline stage 3: isolate math from motor and piezo logic.
+// Pipeline Optimization for motor and too fast signal.
 always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
         lft_spd_pipe  <= 12'sd0;
