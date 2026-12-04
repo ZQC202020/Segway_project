@@ -1,5 +1,5 @@
 # Read Verilog files
-read_file -format sverilog { Segway.sv Auth_blk.sv UART_rx.sv inert_intf.sv balance_cntrl.sv PID.sv SegwayMath.sv steer_en.sv mtr_drv.sv A2D_intf.sv piezo_drv.sv rst_synch.sv UART_rx.sv SPI_main.sv PWM11.sv steer_en_SM.sv inertial_integrator.sv }
+read_file -format sverilog { Segway.sv Auth_blk.sv UART_rx.sv inert_intf.sv balance_cntrl.sv PID.sv SegwayMath.sv steer_en.sv mtr_drv.sv A2D_intf.sv piezo_drv.sv rst_synch.sv SPI_main.sv PWM11.sv steer_en_SM.sv inertial_integrator.sv }
 
 # Set current design
 current_design Segway
@@ -24,6 +24,7 @@ set_load 50 [all_outputs]
 set_wire_load_model -name 16000 -library saed32rvt_tt0p85v25c
 set_max_transition 0.10 [current_design]
 
+# First compile
 compile -map_effort medium
 
 # Set multicycle_path
@@ -35,13 +36,33 @@ set_multicycle_path 2 -hold -from [find pin iNEMO/AZ*_reg*/CLK]
 # set_multicycle_path 2 -hold -from [find pin iBAL/iPID/ss_tmr_reg*/CLK]
 
 # Compile and Flatten design hierarchy
-
 ungroup -all -flatten
 compile -map_effort medium
+
+# Final timing closure: retain all original timing and design-rule constraints.
+# Request hold repair and recompile using the course tutorial method.
+set_fix_hold [get_clocks clk]
+compile -map_effort high
 
 # Check design
 check_design
 check_timing
+
+# Reports
+report_timing -delay max > timing_max.rpt
+report_timing -delay min > timing_min.rpt
+report_area > area.rpt
+report_constraint -all_violators > constraints.rpt
+report_units > units.rpt
+
+# Additional diagnostics (no changes to the design).
+report_timing -delay_type max -max_paths 20 -significant_digits 4 > timing_max_detail.rpt
+report_timing -delay_type min -max_paths 10 -significant_digits 4 > timing_min_detail.rpt
+report_constraint -all_violators -significant_digits 4 > constraints_detail.rpt
+report_clock > clocks.rpt
+check_timing > check_timing.rpt
+check_design > check_design.rpt
+report_timing -delay_type max -to [get_pins {iNEMO/iINT/ptch_int_reg[26]/D}] -max_paths 3 -significant_digits 4 > timing_integrator.rpt
 
 # Write gate-level netlist
 write -format verilog -hierarchy -output Segway.vg

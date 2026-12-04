@@ -23,12 +23,16 @@ module SegwayMath (
     logic signed [14:0] steer_mult3;
     logic signed [12:0] steer_scaled;
     logic signed [12:0] PID_ss_ext;
+    logic signed [12:0] PID_ss_pipe, steer_pipe;
+    logic en_steer_pipe;
+    logic signed [12:0] steer_active;
 
     logic signed [12:0] lft_torque;
     logic signed [12:0] rght_torque;
 
     logic signed [12:0] lft_torque_pipe, rght_torque_pipe;
 
+    logic signed [12:0] lft_offset, rght_offset;
     logic signed [12:0] lft_torque_comp;
     logic signed [12:0] rght_torque_comp;
 
@@ -56,16 +60,30 @@ module SegwayMath (
 
         PID_ss_ext = {PID_ss[11], PID_ss};
 
-        if (en_steer) begin
-            lft_torque = PID_ss_ext + steer_scaled;
-            rght_torque = PID_ss_ext - steer_scaled;
-        end
-        else begin
-            lft_torque = PID_ss_ext;
-            rght_torque = PID_ss_ext;
-        end
-
     end
+
+    // Separate soft-start multiplication from torque add/subtract.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            PID_ss_pipe <= 13'sd0;
+            steer_pipe <= 13'sd0;
+            en_steer_pipe <= 1'b0;
+        end else if (!pwr_up) begin
+            PID_ss_pipe <= 13'sd0;
+            steer_pipe <= 13'sd0;
+            en_steer_pipe <= 1'b0;
+        end else begin
+            PID_ss_pipe <= PID_ss_ext;
+            steer_pipe <= steer_scaled;
+            en_steer_pipe <= en_steer;
+        end
+    end
+
+    // Gate the steering operand before the arithmetic.
+    // Both motor paths share the same gated steering value.
+    assign steer_active = en_steer_pipe ? steer_pipe : 13'sd0;
+    assign lft_torque = PID_ss_pipe + steer_active;
+    assign rght_torque = PID_ss_pipe - steer_active;
 
     // Pipeline Optimization: separate long combinational logic in calculation.
     always_ff @(posedge clk or negedge rst_n) begin
@@ -83,10 +101,8 @@ module SegwayMath (
 
     always_comb begin
         // left shaping
-        if (lft_torque_pipe[12])
-            lft_torque_comp = lft_torque_pipe - MIN_DUTY;
-        else
-            lft_torque_comp = lft_torque_pipe + MIN_DUTY;
+        lft_offset = lft_torque_pipe[12] ? -MIN_DUTY : MIN_DUTY;
+        lft_torque_comp = lft_torque_pipe + lft_offset;
 
         if ((lft_torque_pipe > -LOW_TORQUE_BAND) &&
             (lft_torque_pipe < LOW_TORQUE_BAND))
@@ -95,10 +111,8 @@ module SegwayMath (
             lft_shaped = lft_torque_comp;
 
         // right shaping
-        if (rght_torque_pipe[12])
-            rght_torque_comp = rght_torque_pipe - MIN_DUTY;
-        else
-            rght_torque_comp = rght_torque_pipe + MIN_DUTY;
+        rght_offset = rght_torque_pipe[12] ? -MIN_DUTY : MIN_DUTY;
+        rght_torque_comp = rght_torque_pipe + rght_offset;
 
         if ((rght_torque_pipe > -LOW_TORQUE_BAND) &&
             (rght_torque_pipe < LOW_TORQUE_BAND))
