@@ -23,6 +23,9 @@ module SegwayMath (
     logic signed [14:0] steer_mult3;
     logic signed [12:0] steer_scaled;
     logic signed [12:0] PID_ss_ext;
+    logic signed [12:0] PID_ss_pipe, steer_pipe;
+    logic en_steer_pipe;
+    logic signed [12:0] steer_active;
 
     logic signed [12:0] lft_torque;
     logic signed [12:0] rght_torque;
@@ -56,16 +59,30 @@ module SegwayMath (
 
         PID_ss_ext = {PID_ss[11], PID_ss};
 
-        if (en_steer) begin
-            lft_torque = PID_ss_ext + steer_scaled;
-            rght_torque = PID_ss_ext - steer_scaled;
-        end
-        else begin
-            lft_torque = PID_ss_ext;
-            rght_torque = PID_ss_ext;
-        end
-
     end
+
+    // Separate soft-start multiplication from torque add/subtract.
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            PID_ss_pipe <= 13'sd0;
+            steer_pipe <= 13'sd0;
+            en_steer_pipe <= 1'b0;
+        end else if (!pwr_up) begin
+            PID_ss_pipe <= 13'sd0;
+            steer_pipe <= 13'sd0;
+            en_steer_pipe <= 1'b0;
+        end else begin
+            PID_ss_pipe <= PID_ss_ext;
+            steer_pipe <= steer_scaled;
+            en_steer_pipe <= en_steer;
+        end
+    end
+
+    // Gate the steering operand before the arithmetic.
+    // Both motor paths share the same gated steering value.
+    assign steer_active = en_steer_pipe ? steer_pipe : 13'sd0;
+    assign lft_torque = PID_ss_pipe + steer_active;
+    assign rght_torque = PID_ss_pipe - steer_active;
 
     // Pipeline Optimization: separate long combinational logic in calculation.
     always_ff @(posedge clk or negedge rst_n) begin
