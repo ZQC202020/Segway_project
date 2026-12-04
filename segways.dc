@@ -1,0 +1,47 @@
+# Read Verilog files
+read_file -format sverilog { Segway.sv Auth_blk.sv UART_rx.sv inert_intf.sv balance_cntrl.sv PID.sv SegwayMath.sv steer_en.sv mtr_drv.sv A2D_intf.sv piezo_drv.sv rst_synch.sv UART_rx.sv SPI_main.sv PWM11.sv steer_en_SM.sv inertial_integrator.sv }
+
+# Set current design
+current_design Segway
+# link
+# check_design
+
+# Constrain Clock
+create_clock -name clk -period 3.0 -waveform {0 1.5} {clk}
+set_dont_touch_network [find port clk]
+set_clock_uncertainty 0.15 [get_clocks clk]
+
+# Constrain input timing and driver strength
+set prim_inputs [remove_from_collection [all_inputs] [find port clk]]
+set_input_delay -clock clk 0.25 $prim_inputs
+set_driving_cell -lib_cell NAND2X2_RVT -library saed32rvt_tt0p85v25c $prim_inputs
+
+# Constrain output timing and load
+set_output_delay -clock clk 0.35 [all_outputs]
+set_load 50 [all_outputs]
+
+# Set wire load and transition time
+set_wire_load_model -name 16000 -library saed32rvt_tt0p85v25c
+set_max_transition 0.10 [current_design]
+
+compile -map_effort medium
+
+# Set multicycle_path
+set_multicycle_path 2 -setup -from [find pin iNEMO/ptch_*_reg*/CLK]
+set_multicycle_path 2 -setup -from [find pin iNEMO/AZ*_reg*/CLK]
+set_multicycle_path 2 -hold -from [find pin iNEMO/ptch_*_reg*/CLK]
+set_multicycle_path 2 -hold -from [find pin iNEMO/AZ*_reg*/CLK]
+# set_multicycle_path 2 -setup -from [find pin iBAL/iPID/ss_tmr_reg*/CLK]
+# set_multicycle_path 2 -hold -from [find pin iBAL/iPID/ss_tmr_reg*/CLK]
+
+# Compile and Flatten design hierarchy
+
+ungroup -all -flatten
+compile -map_effort medium
+
+# Check design
+check_design
+check_timing
+
+# Write gate-level netlist
+write -format verilog -hierarchy -output Segway.vg
