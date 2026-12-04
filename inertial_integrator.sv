@@ -35,16 +35,33 @@ module inertial_integrator (
     assign ptch_acc = {{3{ptch_acc_product[25]}},ptch_acc_product[25:13]};
 
     // Select direction of fusion
-    assign fusion_offset_comp = (ptch_acc > ptch) ? (12'sd1024 + $signed(PTCH_RT_OFFSET[11:0])) 
-                                                  : (-12'sd1024 + $signed(PTCH_RT_OFFSET[11:0]));
+    assign fusion_offset_comp = (ptch_acc > ptch)
+        ? (12'sd1024 + $signed(PTCH_RT_OFFSET[11:0]))
+        : (-12'sd1024 + $signed(PTCH_RT_OFFSET[11:0]));
     assign integration_delta = fusion_offset_comp - ptch_rt;
 
-    // Integrator
+    // Split accumulator: unsigned low sum and signed upper correction.
+    logic [17:0] lower_sum;
+    logic [9:0] upper_next;
+
+    assign lower_sum = {1'b0, ptch_int[16:0]} +
+                       {1'b0, integration_delta[16:0]};
+
+    always_comb begin
+        case ({integration_delta[16], lower_sum[17]})
+            2'b00, 2'b11: upper_next = ptch_int[26:17];
+            2'b01: upper_next = ptch_int[26:17] + 10'd1;
+            2'b10: upper_next = ptch_int[26:17] - 10'd1;
+            default: upper_next = 10'bx;
+        endcase
+    end
+
+    // Integrator (same update enable and latency)
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             ptch_int <= 27'sd0;
         else if (vld)
-            ptch_int <= ptch_int + integration_delta;
+            ptch_int <= {upper_next, lower_sum[16:0]};
     end
 
     assign ptch = ptch_int[26:11];
