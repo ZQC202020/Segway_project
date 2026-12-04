@@ -32,6 +32,7 @@ module SegwayMath (
 
     logic signed [12:0] lft_torque_pipe, rght_torque_pipe;
 
+    logic signed [12:0] lft_offset, rght_offset;
     logic signed [12:0] lft_torque_comp;
     logic signed [12:0] rght_torque_comp;
 
@@ -100,10 +101,8 @@ module SegwayMath (
 
     always_comb begin
         // left shaping
-        if (lft_torque_pipe[12])
-            lft_torque_comp = lft_torque_pipe - MIN_DUTY;
-        else
-            lft_torque_comp = lft_torque_pipe + MIN_DUTY;
+        lft_offset = lft_torque_pipe[12] ? -MIN_DUTY : MIN_DUTY;
+        lft_torque_comp = lft_torque_pipe + lft_offset;
 
         if ((lft_torque_pipe > -LOW_TORQUE_BAND) &&
             (lft_torque_pipe < LOW_TORQUE_BAND))
@@ -112,10 +111,8 @@ module SegwayMath (
             lft_shaped = lft_torque_comp;
 
         // right shaping
-        if (rght_torque_pipe[12])
-            rght_torque_comp = rght_torque_pipe - MIN_DUTY;
-        else
-            rght_torque_comp = rght_torque_pipe + MIN_DUTY;
+        rght_offset = rght_torque_pipe[12] ? -MIN_DUTY : MIN_DUTY;
+        rght_torque_comp = rght_torque_pipe + rght_offset;
 
         if ((rght_torque_pipe > -LOW_TORQUE_BAND) &&
             (rght_torque_pipe < LOW_TORQUE_BAND))
