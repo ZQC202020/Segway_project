@@ -19,7 +19,7 @@ module inertial_integrator (
     logic signed [15:0] ptch_acc;
 
     // Sensor fusion correction
-    logic signed [17:0] fusion_ptch_offset;
+    logic signed [11:0] fusion_ptch_offset;
 
     logic signed [17:0] integration_delta;
 
@@ -37,8 +37,8 @@ module inertial_integrator (
     assign ptch_acc = {{3{ptch_acc_product[25]}},ptch_acc_product[25:13]};
 
     // Select direction of fusion
-    assign fusion_ptch_offset = (ptch_acc > ptch) ? 27'sd1024 : -27'sd1024;
-    assign integration_delta = $signed(fusion_ptch_offset[17:0])  - ptch_rt_comp;
+    assign fusion_ptch_offset = (ptch_acc > ptch) ? 12'sd1024 : -12'sd1024;
+    assign integration_delta = fusion_ptch_offset - ptch_rt_comp;
 
     // Integrator
     always_ff @(posedge clk or negedge rst_n) begin
